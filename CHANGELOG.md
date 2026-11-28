@@ -1,5 +1,11 @@
 # firebase-admin-edge
 
+## 3.5.2
+
+### Patch Changes
+
+- db93c9e: Fix profiles.delete and username lookup
+
 ## 3.5.1
 
 ### Patch Changes

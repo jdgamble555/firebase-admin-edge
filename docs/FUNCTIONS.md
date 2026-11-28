@@ -176,10 +176,12 @@ have been removed; see the [migration guide](FIREBASE_EDGE_SERVER.md#migrating-f
 The demo's `/about` server loader uses the existing Firestore API to read a
 document's name and description and returns only the strings needed by its page:
 
+<!-- prettier-ignore -->
 ```ts
 import { aboutConverter } from './app-demo/src/routes/about/about-converter';
 
-const reference = authServer.firestore
+const reference = authServer
+    .firestore
     .doc('about/ZlNJrKd6LcATycPRmBPA')
     .withConverter(aboutConverter);
 const document = await reference.get();

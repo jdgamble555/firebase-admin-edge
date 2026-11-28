@@ -28,8 +28,10 @@ For document reads through `firebaseServer.firestore`, see the
 For fluent Auth queries through `firebaseServer.identity`, see the
 [Identity guide](IDENTITY.md).
 
+<!-- prettier-ignore -->
 ```ts
-const { error, data } = await firebaseServer.identity
+const { error, data } = await firebaseServer
+    .identity
     .users()
     .orderBy('createdAt', 'desc')
     .offset(20)
@@ -1117,22 +1119,51 @@ a reset, it must match; otherwise the core returns `auth/password-mismatch` befo
 calling Firebase. Password policy remains enforced by Firebase. Only call completion
 for an email action after a user POST, so link previews cannot consume it.
 
-## Username profiles
+## Profiles
+
+Use `profiles.byUid(uid).set({...}).fields({...}).claimFields({...})` to combine
+built-in profile updates, document-only custom fields, and shared claim fields.
+Await the complete chain to apply the update. Server creation needs no profile
+schema type parameters. See [profile writes](PROFILES.md#custom-document-fields-and-shared-claims).
+
+`profiles.byUid(uid).removeField('bio')` removes a document-only field;
+`removeClaimField('plan')` removes it from both the document and Auth claims.
+Profile deletion clears tracked shared claims while preserving unrelated claims.
+See [custom field removal](PROFILES.md#remove-a-custom-field).
+
+Use `profiles.orderBy('displayName').perPage(5).page(2).get()` to list Auth user
+records through Identity without reading Firestore. Pages start at 1 and default
+to 10 users. See [profile listings](PROFILES.md#profile-listings) for supported
+sorts and result fields.
+
+`profileTimestamps` defaults to `true`. Profile mutations set `createdAt` once
+and refresh `updatedAt` using Firestore server timestamps. Set
+`profileTimestamps: false` to leave timestamp fields unchanged. See
+[automatic profile timestamps](PROFILES.md#automatic-timestamps) for details.
+
+Set `rolesCollection` (default: `roles`) to the Firestore collection
+containing role documents, such as `roles/admin`, with `{ name, description }` metadata.
+`profiles.byUid(uid).role.set(role)` validates the role document and saves the role ID
+in the user profile and Auth custom claims. See
+[Profiles](PROFILES.md#roles) for setup and usage.
+
+`saveRoleToClaims` defaults to `true`. Set it to `false` to save roles in
+Firestore without updating Auth custom claims.
 
 Use `usernamesCollection` to choose a Firestore collection or subcollection path
 (default: `usernames`). Set `usersCollection` to the collection or subcollection
 for user documents (default: `users`). Username updates also merge the `username`
 field into that user's document in the same transaction.
-The server exposes `profiles.checkUsername(username)` and
-`profiles.updateUsername(uid, username)`. See [Profiles](PROFILES.md) for configuration,
+The server exposes `profiles.usernames.isAvailable(username)` and
+`profiles.byUid(uid).username.set(username)`. See [Profiles](PROFILES.md) for configuration,
 authenticated usage examples, and reservation behavior.
 
 Photo uploads also accept the optional `profilePhotosPath` config field, defaulting
-to `profile-photos`. `profiles.createPhotoUploadUrl` signs uploads under
+to `profile-photos`. `profiles.byUid(uid).photo.createUploadUrl` signs uploads under
 `<profilePhotosPath>/<encoded UID>/<unique ID>` in the configured Storage bucket.
 
 `profilePhotoMaxBytes` optionally controls the photo upload byte limit. It defaults
 to `8 * 1024 * 1024` (8 MiB); set a positive safe integer for another limit or
 `null` to disable the application limit. Send the `headers` returned by
-`profiles.createPhotoUploadUrl` with the upload so Storage enforces the signed
+`profiles.byUid(uid).photo.createUploadUrl` with the upload so Storage enforces the signed
 size range. See [Profiles](PROFILES.md#upload-size-limit).

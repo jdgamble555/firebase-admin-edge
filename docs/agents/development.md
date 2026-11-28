@@ -14,6 +14,8 @@ to the repository root.
 - Run `npm test` after adding or changing functions and their tests.
 
 - Always simplify and prettify code you touch: prefer clear names, flat control flow, and existing shared helpers; remove unnecessary branches and duplication, and run Prettier on changed files.
+- In documentation examples, when a dot chain wraps across lines, put every property or method access on its own continuation line, including namespace properties such as `.profiles` and `.photo`. Preserve this layout with a targeted `<!-- prettier-ignore -->` comment before the code fence when needed.
+- Never use `.then()` in documentation or usage examples. Use `async`/`await` instead.
 - Destructure result objects as `{ error, data }` (or only the fields needed), using aliases when necessary, instead of reading `result.error` and `result.data`. Apply this to implementation code and usage examples.
 
 - Prioritize readability over compactness. Separate validation, auth/API operations, and responses with blank lines, and leave a blank line between action handlers. Use braced guard clauses instead of dense one-line conditionals. Add only brief comments that explain intent or non-obvious behavior; do not narrate every statement.

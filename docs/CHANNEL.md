@@ -2,8 +2,10 @@
 
 Legacy object-change notification channels are available through `bucket.createChannel(id, config)`. Prefer Pub/Sub notifications for new integrations.
 
+<!-- prettier-ignore -->
 ```ts
-const { error: createError, data: channel } = await firebaseServer.storage
+const { error: createError, data: channel } = await firebaseServer
+    .storage
     .bucket()
     .createChannel('channel-id', {
         address: 'https://example.com/storage-events'

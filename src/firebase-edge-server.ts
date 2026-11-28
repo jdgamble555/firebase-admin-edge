@@ -120,7 +120,11 @@ export function createFirebaseEdgeServer({
     usernamesCollection,
     usersCollection,
     profilePhotosPath,
-    profilePhotoMaxBytes
+    profilePhotoMaxBytes,
+    saveUsernameToClaims,
+    rolesCollection,
+    saveRoleToClaims,
+    profileTimestamps
 }: {
     serviceAccount: ServiceAccount;
     firebaseConfig: FirebaseConfig;
@@ -142,6 +146,14 @@ export function createFirebaseEdgeServer({
     profilePhotosPath?: string;
     /** Maximum photo upload bytes; defaults to 8 MiB. Null disables the limit. */
     profilePhotoMaxBytes?: number | null;
+    /** Synchronize the username custom claim; defaults to true. */
+    saveUsernameToClaims?: boolean;
+    /** Firestore collection containing role definitions; defaults to 'roles'. */
+    rolesCollection?: string;
+    /** Synchronize the role custom claim; defaults to true. */
+    saveRoleToClaims?: boolean;
+    /** Maintain profile createdAt and updatedAt fields; defaults to true. */
+    profileTimestamps?: boolean;
 }) {
     // Cookies
     const _cookieName = cookieName || '__session';
@@ -202,15 +214,19 @@ export function createFirebaseEdgeServer({
         cache: cacheImpl,
         cacheName
     });
-    const profiles = new Profiles(
+    const profiles = new Profiles({
         firestore,
         adminAuth,
         usernamesCollection,
         usersCollection,
         storage,
         profilePhotosPath,
-        profilePhotoMaxBytes
-    );
+        profilePhotoMaxBytes,
+        saveUsernameToClaims,
+        rolesCollection,
+        saveRoleToClaims,
+        profileTimestamps
+    });
 
     /** Describe the confirmation form to render, without exchanging or consuming any code. */
     function getCallbackAction(url: URL) {

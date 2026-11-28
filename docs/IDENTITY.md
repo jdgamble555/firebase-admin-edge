@@ -427,8 +427,10 @@ request through `accounts:lookup` (obtaining an OAuth token may require a separa
 request). These lookups have no `where`, sorting, pagination, limit, or `count`
 methods. Applying a lookup after query modifiers throws instead of ignoring them.
 
+<!-- prettier-ignore -->
 ```ts
-const { error, data: user } = await firebaseServer.identity
+const { error, data: user } = await firebaseServer
+    .identity
     .users()
     .byUid('firebase-uid')
     .get();
@@ -440,17 +442,20 @@ if (!error && user) {
 const { error: currentEmailError, data: emailUser } =
     await firebaseServer.identity.users().byEmail('current@example.com').get();
 
-const { error: phoneError, data: phoneUser } = await firebaseServer.identity
+const { error: phoneError, data: phoneUser } = await firebaseServer
+    .identity
     .users()
     .byPhoneNumber('+15555550100')
     .get();
 
-const { error: providerError, data: linkedUser } = await firebaseServer.identity
+const { error: providerError, data: linkedUser } = await firebaseServer
+    .identity
     .users()
     .byProvider('google.com', 'google-user-id')
     .get();
 
-const { error: emailError, data: matches } = await firebaseServer.identity
+const { error: emailError, data: matches } = await firebaseServer
+    .identity
     .users()
     .where('initialEmail', '==', 'original@example.com')
     .get();
@@ -919,16 +924,19 @@ read failures prevent writes. The merged object must also fit the claims limit.
 
 ### Read claims and metadata, edit one claim, and revoke tokens
 
+<!-- prettier-ignore -->
 ```ts
 const user = identity.users().byUid('existing-uid');
 const { error: claimsError, data: claims } = await user.claims.get();
 const { error: roleError, data: role } = await user.claims.byKey('role').get();
 const { error: roleSetError } = await user.claims.byKey('role').set('editor');
 const { error: metadataError, data: metadata } = await user.metadata.get();
-const { error: fieldUpdateError } = await user.claims
+const { error: fieldUpdateError } = await user
+    .claims
     .byKey('role')
     .update('editor');
-const { error: fieldDeleteError } = await user.claims
+const { error: fieldDeleteError } = await user
+    .claims
     .byKey('legacy-role')
     .delete();
 const { error: revokeError, data: revoked } =
@@ -962,6 +970,7 @@ These resource operations remain restricted to UID references.
 
 Provide a claims schema at the client, collection, or UID-reference level:
 
+<!-- prettier-ignore -->
 ```ts
 interface AppClaims {
     role: 'viewer' | 'editor';
@@ -980,7 +989,8 @@ if (error) {
     throw error;
 }
 // role: 'viewer' | 'editor' | undefined
-const { error: writeError, data: written } = await user.claims
+const { error: writeError, data: written } = await user
+    .claims
     .byKey('role')
     .set('editor');
 if (writeError) {

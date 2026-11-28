@@ -2,6 +2,7 @@ import {
     describe,
     it,
     expect,
+    expectTypeOf,
     vi,
     beforeEach,
     afterEach,
@@ -2584,7 +2585,11 @@ it('exposes profiles using the shared Firestore and configured subcollection', (
         usernamesCollection: 'apps/main/names',
         usersCollection: 'apps/main/users',
         profilePhotosPath: 'apps/main/photos',
-        profilePhotoMaxBytes: null
+        profilePhotoMaxBytes: null,
+        saveUsernameToClaims: false,
+        rolesCollection: 'apps/main/roles',
+        saveRoleToClaims: false,
+        profileTimestamps: false
     });
     expect(server.profiles.firestore).toBe(server.firestore);
     expect(server.profiles.adminAuth).toBe(server.adminAuth);
@@ -2593,4 +2598,34 @@ it('exposes profiles using the shared Firestore and configured subcollection', (
     expect(server.profiles.usersCollection).toBe('apps/main/users');
     expect(server.profiles.profilePhotosPath).toBe('apps/main/photos');
     expect(server.profiles.profilePhotoMaxBytes).toBeNull();
+    expect(server.profiles.saveUsernameToClaims).toBe(false);
+    expect(server.profiles.rolesCollection).toBe('apps/main/roles');
+    expect(server.profiles.saveRoleToClaims).toBe(false);
+    expect(server.profiles.profileTimestamps).toBe(false);
+});
+
+it('enables automatic profile timestamps by default', () => {
+    const server = createFirebaseEdgeServer({
+        serviceAccount: mockServiceAccount,
+        firebaseConfig: mockFirebaseConfig,
+        cookies: { getSession: vi.fn(), saveSession: vi.fn() },
+        redirectUri: 'http://localhost'
+    });
+    expect(server.profiles.profileTimestamps).toBe(true);
+});
+
+it('exposes fluent profile writes without server schema type parameters', () => {
+    const server = createFirebaseEdgeServer({
+        serviceAccount: mockServiceAccount,
+        firebaseConfig: mockFirebaseConfig,
+        cookies: { getSession: vi.fn(), saveSession: vi.fn() },
+        redirectUri: 'http://localhost'
+    });
+    const pending = server.profiles
+        .byUid('user')
+        .set({ displayName: 'Alice' })
+        .fields({ bio: 'Hello' })
+        .claimFields({ plan: 'pro' });
+    expectTypeOf(pending).toMatchTypeOf<PromiseLike<unknown>>();
+    expect(typeof pending.then).toBe('function');
 });

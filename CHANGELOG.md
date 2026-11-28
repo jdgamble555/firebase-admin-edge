@@ -1,5 +1,11 @@
 # firebase-admin-edge
 
+## 3.5.0
+
+### Minor Changes
+
+- 187b63c: Add Roles and Profile Functions
+
 ## 3.4.2
 
 ### Patch Changes

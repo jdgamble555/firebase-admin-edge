@@ -1,5 +1,11 @@
 # firebase-admin-edge
 
+## 3.5.3
+
+### Patch Changes
+
+- 42c8a61: Hook Function Simplifications
+
 ## 3.5.2
 
 ### Patch Changes

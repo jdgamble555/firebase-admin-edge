@@ -1,5 +1,11 @@
 # firebase-admin-edge
 
+## 3.5.1
+
+### Patch Changes
+
+- e620b96: expose count
+
 ## 3.5.0
 
 ### Minor Changes

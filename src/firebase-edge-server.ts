@@ -160,7 +160,29 @@ export function createFirebaseEdgeServer({
     const actorCookieName = _cookieName + '_actor';
     const oauthCookieName = _cookieName + '_oauth';
 
-    const { getSession, saveSession } = cookies;
+    const { getSession } = cookies;
+    const userVerifications = new Map<boolean, ReturnType<typeof verifyUser>>();
+    let sessionGeneration = 0;
+
+    async function saveSession(
+        name: string,
+        value: string,
+        options: CookieOptions
+    ) {
+        if (name !== _cookieName && name !== actorCookieName) {
+            return cookies.saveSession(name, value, options);
+        }
+
+        sessionGeneration++;
+        userVerifications.clear();
+        try {
+            await cookies.saveSession(name, value, options);
+        } finally {
+            // Reads during an asynchronous write may still see the old cookie.
+            sessionGeneration++;
+            userVerifications.clear();
+        }
+    }
 
     const _cookieOptions = { ...COOKIE_OPTIONS, ...cookieOptions };
 
@@ -821,7 +843,25 @@ export function createFirebaseEdgeServer({
      * @param checkRevoked Whether to check if the token has been revoked (defaults to false)
      * @returns Promise resolving to object with decoded token data or null, and error if any
      */
-    async function getUser(checkRevoked: boolean = false) {
+    function getUser(checkRevoked: boolean = false) {
+        const cached = userVerifications.get(checkRevoked);
+        if (cached) {
+            return cached;
+        }
+
+        const verification = verifyUser(checkRevoked).catch((cause) => {
+            // An older failure must not evict a newer session's verification.
+            if (userVerifications.get(checkRevoked) === verification) {
+                userVerifications.delete(checkRevoked);
+            }
+            throw cause;
+        });
+        userVerifications.set(checkRevoked, verification);
+        return verification;
+    }
+
+    async function verifyUser(checkRevoked: boolean) {
+        const generation = sessionGeneration;
         const sessionCookie = await getSession(_cookieName);
 
         if (!sessionCookie) {
@@ -835,7 +875,9 @@ export function createFirebaseEdgeServer({
             await adminAuth.verifySessionCookie(sessionCookie, checkRevoked);
 
         if (verifyError) {
-            await deleteSession();
+            if (generation === sessionGeneration) {
+                await deleteSession();
+            }
 
             return {
                 data: null,
@@ -844,7 +886,9 @@ export function createFirebaseEdgeServer({
         }
 
         if (!decodedToken) {
-            await deleteSession();
+            if (generation === sessionGeneration) {
+                await deleteSession();
+            }
 
             return {
                 data: null,
@@ -862,7 +906,9 @@ export function createFirebaseEdgeServer({
                 !Number.isFinite(impersonation.expiresAt) ||
                 impersonation.expiresAt <= Date.now()
             ) {
-                await deleteSession();
+                if (generation === sessionGeneration) {
+                    await deleteSession();
+                }
                 return {
                     data: null,
                     error: new FirebaseEdgeError(
@@ -881,7 +927,9 @@ export function createFirebaseEdgeServer({
                 actor.sub !== impersonation.actorUid ||
                 (actor as FirebaseEdgeUser).impersonation !== undefined
             ) {
-                await signOut();
+                if (generation === sessionGeneration) {
+                    await signOut();
+                }
                 return {
                     data: null,
                     error:

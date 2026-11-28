@@ -1861,6 +1861,336 @@ describe('createFirebaseEdgeServer', () => {
     });
 
     describe('getUser', () => {
+        beforeEach(() => {
+            mockGetSession.mockResolvedValue('session');
+            vi.mocked(server.adminAuth.verifySessionCookie).mockResolvedValue({
+                data: { sub: 'user' } as FirebaseEdgeUser,
+                error: null
+            });
+        });
+
+        it('shares a promise across concurrent and repeated calls', async () => {
+            const first = server.getUser();
+            const concurrent = server.getUser();
+            expect(concurrent).toBe(first);
+            const { data } = await first;
+            expect(data?.sub).toBe('user');
+            expect(server.getUser()).toBe(first);
+            expect(mockGetSession).toHaveBeenCalledTimes(1);
+            expect(server.adminAuth.verifySessionCookie).toHaveBeenCalledTimes(
+                1
+            );
+        });
+
+        it.each([false, true])(
+            'keeps revocation modes separate starting with %s',
+            async (mode) => {
+                const first = server.getUser(mode);
+                const second = server.getUser(!mode);
+                expect(second).not.toBe(first);
+                expect(server.getUser(mode)).toBe(first);
+                expect(server.getUser(!mode)).toBe(second);
+                await Promise.all([first, second]);
+                expect(
+                    server.adminAuth.verifySessionCookie
+                ).toHaveBeenCalledTimes(2);
+                expect(
+                    server.adminAuth.verifySessionCookie
+                ).toHaveBeenCalledWith('session', false);
+                expect(
+                    server.adminAuth.verifySessionCookie
+                ).toHaveBeenCalledWith('session', true);
+            }
+        );
+
+        it('isolates verification between server instances', async () => {
+            const other = createFirebaseEdgeServer({
+                serviceAccount: mockServiceAccount,
+                firebaseConfig: mockFirebaseConfig,
+                cookies: {
+                    getSession: mockGetSession,
+                    saveSession: mockSaveSession
+                },
+                redirectUri: 'http://localhost'
+            });
+            vi.mocked(other.adminAuth.verifySessionCookie).mockResolvedValue({
+                data: { sub: 'other' } as FirebaseEdgeUser,
+                error: null
+            });
+            const { data: user } = await server.getUser();
+            const { data: otherUser } = await other.getUser();
+            expect(user?.sub).toBe('user');
+            expect(otherUser?.sub).toBe('other');
+            expect(server.adminAuth.verifySessionCookie).toHaveBeenCalledTimes(
+                1
+            );
+            expect(other.adminAuth.verifySessionCookie).toHaveBeenCalledTimes(
+                1
+            );
+        });
+
+        it.each(['read', 'verify'])(
+            'retries after a rejected %s promise',
+            async (stage) => {
+                const failure = new Error('Failed');
+                if (stage === 'read') {
+                    mockGetSession.mockRejectedValueOnce(failure);
+                } else {
+                    vi.mocked(
+                        server.adminAuth.verifySessionCookie
+                    ).mockRejectedValueOnce(failure);
+                }
+                const first = server.getUser();
+                await expect(first).rejects.toBe(failure);
+                const retry = server.getUser();
+                expect(retry).not.toBe(first);
+                const { data } = await retry;
+                expect(data?.sub).toBe('user');
+            }
+        );
+
+        it.each(['signIn', 'refresh', 'signOut'])(
+            'invalidates both modes after %s',
+            async (operation) => {
+                const ordinary = server.getUser();
+                const revoked = server.getUser(true);
+                await Promise.all([ordinary, revoked]);
+                vi.mocked(server.auth.signInWithCustomToken).mockResolvedValue({
+                    data: { idToken: 'id-token' },
+                    error: null
+                });
+                vi.mocked(server.adminAuth.createCustomToken).mockResolvedValue(
+                    {
+                        data: 'custom-token',
+                        error: null
+                    }
+                );
+                vi.mocked(
+                    server.adminAuth.createSessionCookie
+                ).mockResolvedValue({
+                    data: 'new-session',
+                    error: null
+                });
+                if (operation === 'signIn') {
+                    mockGetSession.mockImplementation((name) =>
+                        name === '__session_oauth'
+                            ? JSON.stringify({
+                                  sessionId: 'flow',
+                                  next: '/',
+                                  intent: 'signin'
+                              })
+                            : 'session'
+                    );
+                    vi.mocked(
+                        server.auth.signInWithProviderCallback
+                    ).mockResolvedValue({
+                        data: { idToken: 'id-token' },
+                        error: null
+                    });
+                    const { error } = await server.signInWithProviderCallback(
+                        new URL('https://app/callback')
+                    );
+                    expect(error).toBeNull();
+                } else if (operation === 'refresh') {
+                    const { error } = await server.refreshSession();
+                    expect(error).toBeNull();
+                } else {
+                    await server.signOut();
+                    mockGetSession.mockResolvedValue(null);
+                }
+                const next = server.getUser();
+                const nextRevoked = server.getUser(true);
+                expect(next).not.toBe(ordinary);
+                expect(nextRevoked).not.toBe(revoked);
+                const results = await Promise.all([next, nextRevoked]);
+                if (operation === 'signOut') {
+                    expect(results).toEqual([
+                        { data: null, error: null },
+                        { data: null, error: null }
+                    ]);
+                }
+            }
+        );
+
+        it.each(['resolve', 'reject'])(
+            'does not restore or evict cached verification when an older promise settles with %s',
+            async (outcome) => {
+                let resolveOld!: (value: {
+                    data: FirebaseEdgeUser;
+                    error: null;
+                }) => void;
+                let rejectOld!: (cause: Error) => void;
+                const pending = new Promise<{
+                    data: FirebaseEdgeUser;
+                    error: null;
+                }>((resolve, reject) => {
+                    resolveOld = resolve;
+                    rejectOld = reject;
+                });
+                vi.mocked(
+                    server.adminAuth.verifySessionCookie
+                ).mockReturnValueOnce(pending);
+                const old = server.getUser();
+                await vi.waitFor(() => {
+                    expect(
+                        server.adminAuth.verifySessionCookie
+                    ).toHaveBeenCalledTimes(1);
+                });
+                await server.signOut();
+                const current = server.getUser();
+                const { data } = await current;
+                expect(data?.sub).toBe('user');
+                if (outcome === 'resolve') {
+                    resolveOld({
+                        data: { sub: 'old' } as FirebaseEdgeUser,
+                        error: null
+                    });
+                    await old;
+                } else {
+                    const failure = new Error('Old verification failed');
+                    const assertion = expect(old).rejects.toBe(failure);
+                    rejectOld(failure);
+                    await assertion;
+                }
+                expect(server.getUser()).toBe(current);
+            }
+        );
+
+        it.each([
+            ['error', false],
+            ['missing-data', false],
+            ['invalid-impersonation', false],
+            ['actor-error', false],
+            ['error', true],
+            ['missing-data', true],
+            ['invalid-impersonation', true],
+            ['actor-error', true]
+        ] as const)(
+            'preserves a newer sign-in after stale %s cleanup in revocation mode %s',
+            async (outcome, checkRevoked) => {
+                const cookieJar = new Map([
+                    ['__session', 'old-session'],
+                    ['__session_actor', 'old-actor'],
+                    [
+                        '__session_oauth',
+                        JSON.stringify({
+                            sessionId: 'flow',
+                            next: '/',
+                            intent: 'signin'
+                        })
+                    ]
+                ]);
+                mockGetSession.mockImplementation((name) =>
+                    cookieJar.get(name)
+                );
+                mockSaveSession.mockImplementation((name, value, options) => {
+                    if (options.maxAge === 0) {
+                        cookieJar.delete(name);
+                        return;
+                    }
+                    cookieJar.set(name, value);
+                });
+                type VerificationResult = Awaited<
+                    ReturnType<typeof server.adminAuth.verifySessionCookie>
+                >;
+                let resolveOld!: (value: VerificationResult) => void;
+                const pending = new Promise<VerificationResult>((resolve) => {
+                    resolveOld = resolve;
+                });
+                const verify = vi.mocked(server.adminAuth.verifySessionCookie);
+                if (outcome === 'actor-error') {
+                    verify.mockResolvedValueOnce({
+                        data: {
+                            sub: 'old-target',
+                            impersonation: {
+                                actorUid: 'actor',
+                                expiresAt: Date.now() + 600000
+                            }
+                        } as FirebaseEdgeUser,
+                        error: null
+                    });
+                }
+                verify.mockReturnValueOnce(pending);
+                const old = server.getUser(checkRevoked);
+                await vi.waitFor(() => {
+                    expect(verify).toHaveBeenCalledTimes(
+                        outcome === 'actor-error' ? 2 : 1
+                    );
+                });
+                vi.mocked(
+                    server.auth.signInWithProviderCallback
+                ).mockResolvedValue({
+                    data: { idToken: 'new-id' },
+                    error: null
+                });
+                vi.mocked(
+                    server.adminAuth.createSessionCookie
+                ).mockResolvedValue({ data: 'new-session', error: null });
+                const { error: signInError } =
+                    await server.signInWithProviderCallback(
+                        new URL('https://app/callback')
+                    );
+                expect(signInError).toBeNull();
+                const current = server.getUser();
+                const currentRevoked = server.getUser(true);
+                await Promise.all([current, currentRevoked]);
+                mockSaveSession.mockClear();
+                const failure = new FirebaseEdgeError({
+                    code: 'auth/session-cookie-revoked',
+                    message: 'Old session failed'
+                });
+                resolveOld(
+                    outcome === 'missing-data'
+                        ? ({ data: null, error: null } as never)
+                        : outcome === 'invalid-impersonation'
+                          ? {
+                                data: {
+                                    sub: 'old-target',
+                                    impersonation: null
+                                } as unknown as FirebaseEdgeUser,
+                                error: null
+                            }
+                          : { data: null, error: failure }
+                );
+                const { data, error } = await old;
+                expect(data).toBeNull();
+                if (outcome === 'missing-data') {
+                    expect(error).toBeNull();
+                } else if (outcome === 'invalid-impersonation') {
+                    expect(error).toMatchObject({
+                        code: 'edge/impersonation-session-invalid'
+                    });
+                } else {
+                    expect(error).toBe(failure);
+                }
+                expect(mockSaveSession).not.toHaveBeenCalled();
+                expect(cookieJar.get('__session')).toBe('new-session');
+                expect(server.getUser()).toBe(current);
+                expect(server.getUser(true)).toBe(currentRevoked);
+            }
+        );
+
+        it('invalidates reads made during an asynchronous cookie write, even when it fails', async () => {
+            let rejectWrite!: (cause: Error) => void;
+            const pendingWrite = new Promise<void>((_resolve, reject) => {
+                rejectWrite = reject;
+            });
+            mockSaveSession.mockReturnValueOnce(pendingWrite);
+            const before = server.getUser();
+            await before;
+            const signingOut = server.signOut();
+            const during = server.getUser();
+            expect(during).not.toBe(before);
+            await during;
+            const failure = new Error('Write failed');
+            const assertion = expect(signingOut).rejects.toBe(failure);
+            rejectWrite(failure);
+            await assertion;
+            const after = server.getUser();
+            expect(after).not.toBe(during);
+            await after;
+        });
+
         it('returns null data when no session exists', async () => {
             mockGetSession.mockResolvedValue(null);
 
@@ -1871,6 +2201,34 @@ describe('createFirebaseEdgeServer', () => {
                 error: null
             });
             expect(mockGetSession).toHaveBeenCalledWith('__session');
+            const repeated = await server.getUser();
+            expect(repeated).toBe(result);
+            expect(mockGetSession).toHaveBeenCalledTimes(1);
+        });
+
+        it('clears ordinary verification when a revocation failure deletes the session', async () => {
+            await server.getUser();
+            const failure = new FirebaseEdgeError({
+                code: 'auth/session-cookie-revoked',
+                message: 'Revoked'
+            });
+            vi.mocked(
+                server.adminAuth.verifySessionCookie
+            ).mockResolvedValueOnce({
+                data: null,
+                error: failure
+            });
+            mockSaveSession.mockImplementation(() => {
+                mockGetSession.mockResolvedValue(null);
+            });
+            const { data, error } = await server.getUser(true);
+            expect(data).toBeNull();
+            expect(error).toBe(failure);
+            const ordinary = await server.getUser();
+            const revoked = await server.getUser(true);
+            expect(ordinary).toEqual({ data: null, error: null });
+            expect(revoked).toEqual({ data: null, error: null });
+            expect(mockGetSession).toHaveBeenCalledTimes(4);
         });
     });
 
@@ -1953,6 +2311,41 @@ describe('createFirebaseEdgeServer', () => {
 
         afterEach(() => {
             vi.restoreAllMocks();
+        });
+
+        it('invalidates both verification modes when starting and stopping impersonation', async () => {
+            const original = server.getUser();
+            const originalRevoked = server.getUser(true);
+            await Promise.all([original, originalRevoked]);
+            const { error: startError } =
+                await server.impersonateUser('target');
+            expect(startError).toBeNull();
+            const impersonated = server.getUser();
+            const impersonatedRevoked = server.getUser(true);
+            expect(impersonated).not.toBe(original);
+            expect(impersonatedRevoked).not.toBe(originalRevoked);
+            const users = await Promise.all([
+                impersonated,
+                impersonatedRevoked
+            ]);
+            expect(users.map(({ data }) => data?.sub)).toEqual([
+                'target',
+                'target'
+            ]);
+            const { error: stopError } = await server.stopImpersonating();
+            expect(stopError).toBeNull();
+            const restored = server.getUser();
+            const restoredRevoked = server.getUser(true);
+            expect(restored).not.toBe(impersonated);
+            expect(restoredRevoked).not.toBe(impersonatedRevoked);
+            const restoredUsers = await Promise.all([
+                restored,
+                restoredRevoked
+            ]);
+            expect(restoredUsers.map(({ data }) => data?.sub)).toEqual([
+                'admin',
+                'admin'
+            ]);
         });
 
         it('switches sessions with signed actor context and restores the original session', async () => {

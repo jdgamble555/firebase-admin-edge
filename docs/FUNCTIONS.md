@@ -6,6 +6,25 @@ This reference covers standalone functions exported by the package and internal
 functions used by its classes. See the [main README](../README.md#class-guides)
 for the individual class guides.
 
+## Parsing Firebase configuration
+
+`parseServiceAccount(json)` and `parseFirebaseConfig(json)` parse environment
+variable JSON into `ServiceAccount` and `FirebaseConfig` objects without type
+assertions. They validate required non-empty string fields, optional string fields,
+and the service account's `type`. Invalid input throws a `TypeError` that identifies
+the configuration or field without including its value. These checks validate the
+configuration shape; they do not verify credentials with Firebase.
+
+```ts
+import { parseServiceAccount, parseFirebaseConfig } from 'firebase-admin-edge';
+
+const serviceAccount = parseServiceAccount(PRIVATE_FIREBASE_ADMIN_CONFIG);
+const firebaseConfig = parseFirebaseConfig(PUBLIC_FIREBASE_CONFIG);
+```
+
+Additional JSON fields are preserved. Standard JSON newline escapes in private
+keys are decoded by JSON parsing.
+
 ## Storage references and Firebase download URLs
 
 `getStorage(firebaseServer)` returns the configured server's Storage instance

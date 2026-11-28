@@ -46,7 +46,9 @@ You'll need a Firebase project, its web app configuration, and a service account
 Load the service account from your server's secret storage; keep it out of browser
 code and source control.
 
-Create the server API with cookie helpers for the current request. In this
+Create a new server instance for every request, with cookie helpers for that
+request. Repeated and concurrent `getUser()` calls on that instance reuse session
+verification until the package writes or clears the session. In this
 example, `serviceAccount` is your loaded service-account object, and `getCookie`
 and `setCookie` are supplied by your framework:
 

@@ -271,6 +271,25 @@ For provider token formats and linking credentials, see [FirebaseAuth](FIREBASE_
 
 ### Get the signed-in user
 
+Create a new `createFirebaseEdgeServer` instance for every request. Never share
+an instance across requests: verified users are cached in the instance.
+Repeated and concurrent calls reuse the same verification promise until the
+package writes or clears a session cookie, including sign-in, refresh, sign-out,
+and starting or stopping impersonation. No application wrapper, `locals.currentUser`
+cache, or manual invalidation in the cookie callback is needed:
+
+```ts
+const { data: user } = await fbServer.getUser();
+```
+
+`getUser(true)` uses a separate cache for revocation checks; an ordinary cached
+verification never satisfies it. Rejected promises are removed so later calls can
+retry. Cookie helpers must reflect session writes in subsequent reads within the
+request.
+
+If verification is still pending when the session changes, its failure is returned
+to its original callers without clearing the newer session or its cached verification.
+
 ```ts
 const { data: user, error } = await firebaseServer.getUser();
 

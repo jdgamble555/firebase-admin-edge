@@ -13,6 +13,24 @@ cache.set('example', 'hello', 60 * 1000); // Keep it for one minute.
 const value = cache.get<string>('example'); // 'hello', or undefined after expiry.
 ```
 
+`get` and `set` retain their cache instance when passed as callbacks, so no
+`.bind()` or wrapper is needed:
+
+```ts
+import { createFirebaseEdgeServer } from 'firebase-admin-edge';
+
+const firebaseServer = createFirebaseEdgeServer({
+    serviceAccount,
+    firebaseConfig,
+    cookies,
+    redirectUri: 'https://example.com/auth/callback',
+    cache: {
+        getCache: cache.get,
+        setCache: cache.set
+    }
+});
+```
+
 | Method                    | What it does                                              |
 | ------------------------- | --------------------------------------------------------- |
 | `set(key, value, ttlMs?)` | Saves a value. The default lifetime is one hour.          |

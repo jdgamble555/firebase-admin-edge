@@ -106,6 +106,7 @@ function setup(
         })
     };
     const adminAuth = {
+        deleteUser: vi.fn().mockResolvedValue({ error: null, data: undefined }),
         listUsers: vi.fn().mockResolvedValue({
             error: null,
             data: { users: [] }
@@ -168,6 +169,238 @@ function setup(
 }
 
 describe('Profiles', () => {
+    it.each([undefined, false])(
+        'preserves Auth when deleteAuth is %s',
+        async (deleteAuth) => {
+            const { profiles, adminAuth } = setup();
+            const { error } = await profiles
+                .byUid('user')
+                .delete({ deleteAuth });
+            expect(error).toBeNull();
+            expect(adminAuth.deleteUser).not.toHaveBeenCalled();
+        }
+    );
+
+    it('deletes Auth before cleaning up reservations, photo and profile', async () => {
+        const { profiles, documents, adminAuth, storage, transaction } =
+            setup();
+        documents.set('users/user', {
+            photoURL:
+                'https://storage.googleapis.com/photos-bucket/profile-photos/user/old'
+        });
+        documents.set('usernames/alice', { uid: 'user' });
+        documents.set('usernames/uid:user', { username: 'alice' });
+
+        const { error, data } = await profiles
+            .byUid('user')
+            .delete({ deleteAuth: true });
+
+        expect(error).toBeNull();
+        expect(data).toEqual({ uid: 'user' });
+        expect(adminAuth.deleteUser).toHaveBeenCalledExactlyOnceWith('user');
+        expect(adminAuth.deleteUser.mock.invocationCallOrder[0]).toBeLessThan(
+            transaction.delete.mock.invocationCallOrder[0]!
+        );
+        expect(documents.size).toBe(0);
+        expect(storage.delete).toHaveBeenCalledWith('profile-photos/user/old', {
+            ifGenerationMatch: '123'
+        });
+        expect(adminAuth.updateUser).not.toHaveBeenCalled();
+        expect(adminAuth.setCustomUserClaims).not.toHaveBeenCalled();
+    });
+
+    it('preserves an Auth-only managed photo for cleanup retries', async () => {
+        const { profiles, adminAuth, storage, documents } = setup();
+        const photoURL =
+            'https://storage.googleapis.com/photos-bucket/profile-photos/user/old';
+        adminAuth.getUser.mockResolvedValue({
+            error: null,
+            data: {
+                localId: 'user',
+                photoUrl: photoURL
+            }
+        } as never);
+        adminAuth.deleteUser.mockImplementationOnce(async () => {
+            expect(documents.get('users/user')).toEqual({ photoURL });
+            adminAuth.getUser.mockResolvedValue({
+                error: null,
+                data: null
+            } as never);
+            return { error: null, data: undefined };
+        });
+        storage.delete.mockResolvedValueOnce({
+            error: new Error('Storage unavailable'),
+            data: null
+        } as never);
+
+        const { error } = await profiles
+            .byUid('user')
+            .delete({ deleteAuth: true });
+        expect(error).toBeInstanceOf(Error);
+        expect(documents.get('users/user')).toMatchObject({ photoURL });
+
+        const { error: retryError } = await profiles
+            .byUid('user')
+            .delete({ deleteAuth: true });
+        expect(retryError).toBeNull();
+        expect(documents.has('users/user')).toBe(false);
+        expect(adminAuth.deleteUser).toHaveBeenCalledTimes(1);
+        expect(storage.delete).toHaveBeenCalledWith('profile-photos/user/old', {
+            ifGenerationMatch: '123'
+        });
+    });
+
+    it('stops before deleting Auth if its managed photo reference cannot be saved', async () => {
+        const { profiles, adminAuth, firestore, storage } = setup();
+        adminAuth.getUser.mockResolvedValue({
+            error: null,
+            data: {
+                localId: 'user',
+                photoUrl:
+                    'https://storage.googleapis.com/photos-bucket/profile-photos/user/old'
+            }
+        } as never);
+        const failure = new Error('Firestore unavailable');
+        firestore.writePhoto.mockResolvedValueOnce({
+            error: failure,
+            data: null
+        } as never);
+
+        const { error, data } = await profiles
+            .byUid('user')
+            .delete({ deleteAuth: true });
+
+        expect(error).toBe(failure);
+        expect(data).toBeNull();
+        expect(adminAuth.deleteUser).not.toHaveBeenCalled();
+        expect(storage.delete).not.toHaveBeenCalled();
+    });
+
+    it('stops cleanup when Auth deletion fails', async () => {
+        const {
+            profiles,
+            documents,
+            adminAuth,
+            transaction,
+            storage,
+            firestore
+        } = setup();
+        documents.set('users/user', { displayName: 'Alice' });
+        const failure = new Error('Auth unavailable');
+        adminAuth.deleteUser.mockResolvedValueOnce({
+            error: failure,
+            data: null
+        } as never);
+
+        const { error, data } = await profiles
+            .byUid('user')
+            .delete({ deleteAuth: true });
+
+        expect(error).toBe(failure);
+        expect(data).toBeNull();
+        expect(transaction.delete).not.toHaveBeenCalled();
+        expect(storage.delete).not.toHaveBeenCalled();
+        expect(firestore.deleteProfile).not.toHaveBeenCalled();
+        expect(documents.get('users/user')).toEqual({ displayName: 'Alice' });
+    });
+
+    it('retries profile cleanup after Auth was deleted', async () => {
+        const { profiles, documents, adminAuth, storage } = setup();
+        documents.set('users/user', {
+            photoURL:
+                'https://storage.googleapis.com/photos-bucket/profile-photos/user/old'
+        });
+        adminAuth.deleteUser.mockImplementationOnce(async () => {
+            adminAuth.getUser.mockResolvedValue({
+                error: new FirebaseEdgeError({
+                    code: 'auth/admin-user-not-found',
+                    message: 'Missing user'
+                }),
+                data: null
+            } as never);
+            return { error: null, data: undefined };
+        });
+        storage.delete.mockResolvedValueOnce({
+            error: new Error('Storage unavailable'),
+            data: null
+        } as never);
+
+        const { error } = await profiles
+            .byUid('user')
+            .delete({ deleteAuth: true });
+        expect(error).toBeInstanceOf(Error);
+        expect(documents.has('users/user')).toBe(true);
+
+        const { error: retryError } = await profiles
+            .byUid('user')
+            .delete({ deleteAuth: true });
+        expect(retryError).toBeNull();
+        expect(adminAuth.deleteUser).toHaveBeenCalledTimes(1);
+        expect(documents.has('users/user')).toBe(false);
+    });
+
+    it.each([null, [], true, { deleteAuth: 'true' }])(
+        'rejects invalid deletion options %j before any operations',
+        async (options) => {
+            const { profiles, adminAuth, firestore } = setup();
+            const { error, data } = await profiles
+                .byUid('user')
+                .delete(options as never);
+            expect(error).toMatchObject({
+                code: 'profiles/invalid-profile-options'
+            });
+            expect(data).toBeNull();
+            expect(firestore.doc).not.toHaveBeenCalled();
+            expect(adminAuth.getUser).not.toHaveBeenCalled();
+            expect(adminAuth.deleteUser).not.toHaveBeenCalled();
+        }
+    );
+
+    it.each([
+        [undefined, true],
+        [{ uid: 'user' }, true],
+        [{ uid: 'other' }, false],
+        [{}, false]
+    ] as const)(
+        'checks username ownership for the supplied UID: %j',
+        async (reservation, expected) => {
+            const { profiles, documents, adminAuth } = setup();
+            if (reservation) {
+                documents.set('usernames/alice', reservation);
+            }
+            const { error, data } = await profiles.usernames.isAvailable(
+                'ALICE',
+                { forUid: 'user' }
+            );
+            expect(error).toBeNull();
+            expect(data).toBe(expected);
+            expect(adminAuth.getUser).not.toHaveBeenCalled();
+            expect(documents.get('usernames/alice')).toEqual(reservation);
+        }
+    );
+
+    it.each([
+        null,
+        [],
+        true,
+        { forUid: '' },
+        { forUid: null },
+        { forUid: 1 },
+        { forUid: 'x'.repeat(129) }
+    ])(
+        'rejects invalid availability options %j before reading Firestore',
+        async (options) => {
+            const { profiles, firestore } = setup();
+            const { error, data } = await profiles.usernames.isAvailable(
+                'alice',
+                options as never
+            );
+            expect(error).toBeInstanceOf(Error);
+            expect(data).toBeNull();
+            expect(firestore.doc).not.toHaveBeenCalled();
+        }
+    );
+
     it.each(['username', 'role'] as const)(
         'validates merged %s claims before any document writes',
         async (field) => {

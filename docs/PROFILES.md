@@ -12,10 +12,10 @@ profiles.byUid(uid)`; each operation validates its inputs when called.
 | Group                           | Operations                                                                                                                                      |
 | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | `profiles`                      | `orderBy(field, direction?)`, `perPage(size)`, `page(number)`, `get()`                                                                          |
-| `profiles.usernames`            | `isAvailable(username)`                                                                                                                         |
+| `profiles.usernames`            | `isAvailable(username, options?)`                                                                                                               |
 | `profiles.roles`                | `getAll()`                                                                                                                                      |
 | `profiles.roles.bySlug(slug)`   | `set({ name, description })`, `get()`, `delete()`                                                                                               |
-| `profiles.byUid(uid)`           | `get(options?)`, `set(builtins?, options?)`, `removeField(name)`, `removeClaimField(name)`, `delete()`                                          |
+| `profiles.byUid(uid)`           | `get(options?)`, `set(builtins?, options?)`, `removeField(name)`, `removeClaimField(name)`, `delete(options?)`                                  |
 | `profiles.byUsername(username)` | `get(options?)`                                                                                                                                 |
 | `profile.username`              | `set(username)`, `remove()`                                                                                                                     |
 | `profile.photo`                 | `update(url, options?)`, `remove(options?)`, `createUploadUrl(options?)`, `createResumableUploadUrl(options)`, `completeUpload(path, options?)` |
@@ -655,6 +655,28 @@ the managed photo referenced by the stored profile, and removes the profile
 document. Auth updates are skipped. Other Auth lookup failures stop deletion.
 Subcollections and historical uploads are not deleted.
 
+To delete the Auth account too, pass `{ deleteAuth: true }`. The default is
+`false`:
+
+<!-- prettier-ignore -->
+```ts
+const { error } = await server
+    .profiles
+    .byUid(user.uid)
+    .delete({ deleteAuth: true });
+if (error) {
+    throw error;
+}
+```
+
+This validates the profile metadata and deletes Auth before cleanup begins. A
+managed photo referenced only in Auth is saved to the profile first so cleanup
+can be retried after Auth deletion. If saving that reference fails, Auth is kept. Auth
+deletion failures stop cleanup. After Auth deletion, cleanup releases reservations
+and removes the managed photo and profile document without updating Auth fields
+or claims. If the account is already missing, Auth deletion is skipped. The same
+call can be retried after a cleanup failure; the Auth account remains deleted.
+
 The same call cleans up a profile after deleting its Auth account:
 
 ```ts
@@ -715,6 +737,26 @@ if (error) {
 }
 console.log(available); // true if unclaimed
 ```
+
+When editing a username, pass `{ forUid: uid }` to also accept a reservation
+already owned by that user:
+
+<!-- prettier-ignore -->
+```ts
+const { error, data: available } = await server
+    .profiles
+    .usernames
+    .isAvailable('Alice', { forUid: user.uid });
+if (error) {
+    throw error;
+}
+console.log(available); // true if unclaimed or already owned by this UID.
+```
+
+Without `forUid`, any existing reservation returns `false`. Another user's
+reservation always returns `false`. This check does not reserve or change the
+username and does not require an Auth lookup. Invalid UIDs return Auth validation
+errors before reading Firestore.
 
 Names must contain 3–30 ASCII letters, numbers, or underscores. Names are stored
 in lowercase; whitespace is rejected. Invalid names return

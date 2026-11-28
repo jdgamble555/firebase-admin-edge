@@ -139,6 +139,16 @@ export interface GetProfileOptions {
     includeAuth?: boolean;
 }
 
+export interface UsernameAvailabilityOptions {
+    /** Also allow a username already reserved by this UID. */
+    forUid?: string;
+}
+
+export interface DeleteProfileOptions {
+    /** Delete the Auth account before profile cleanup. Defaults to false. */
+    deleteAuth?: boolean;
+}
+
 export interface ResumablePhotoUploadOptions
     extends Pick<PhotoUploadOptions, 'contentType'> {
     /** Total file size in bytes, declared when creating the session. */
@@ -172,7 +182,10 @@ export class Profiles<
     ClaimFields extends object = Record<string, unknown>
 > {
     readonly usernames = {
-        isAvailable: (username: string) => this.checkUsername(username)
+        isAvailable: (
+            username: string,
+            options?: UsernameAvailabilityOptions
+        ) => this.checkUsername(username, options)
     };
 
     readonly roles = {
@@ -285,7 +298,8 @@ export class Profiles<
                 field: keyof ProfileFields<ClaimFields> & string
             ) => this.removeProfileField(uid, field, true),
 
-            delete: () => this.deleteProfile(uid),
+            delete: (options?: DeleteProfileOptions) =>
+                this.deleteProfile(uid, options),
 
             username: {
                 set: (username: string) => this.updateUsername(uid, username),
@@ -453,15 +467,40 @@ export class Profiles<
     }
 
     /** Check availability; only username.set reserves a name. */
-    private checkUsername(username: string) {
+    private checkUsername(
+        username: string,
+        options: UsernameAvailabilityOptions = {}
+    ) {
         return firestoreResult(async () => {
             const normalized = this.normalizeUsername(username);
+            if (
+                !options ||
+                typeof options !== 'object' ||
+                Array.isArray(options)
+            ) {
+                throw new FirebaseEdgeError({
+                    code: 'profiles/invalid-username-options',
+                    message:
+                        'Supply username availability options as an object.'
+                });
+            }
+            if (options.forUid !== undefined) {
+                const uidError = validateUserUid(options.forUid);
+                if (uidError) {
+                    throw uidError;
+                }
+            }
+
             const ref = this.firestore.doc(
                 `${this.usernamesCollection}/${normalized}`
             );
             const result = await ref.get();
             const snapshot = firestoreData(result);
-            return !snapshot.exists;
+            return (
+                !snapshot.exists ||
+                (options.forUid !== undefined &&
+                    snapshot.data()?.uid === options.forUid)
+            );
         });
     }
 
@@ -694,25 +733,64 @@ export class Profiles<
         });
     }
 
-    private deleteProfile(uid: string) {
+    private deleteProfile(uid: string, options: DeleteProfileOptions = {}) {
         return firestoreResult(async () => {
             const uidError = validateUserUid(uid);
             if (uidError) {
                 throw uidError;
             }
+            if (
+                !options ||
+                typeof options !== 'object' ||
+                Array.isArray(options) ||
+                (options.deleteAuth !== undefined &&
+                    typeof options.deleteAuth !== 'boolean')
+            ) {
+                throw new FirebaseEdgeError({
+                    code: 'profiles/invalid-profile-options',
+                    message: 'deleteAuth must be a boolean.'
+                });
+            }
 
-            const storedResult = await this.firestore
-                .doc(`${this.usersCollection}/${encodeURIComponent(uid)}`)
-                .get();
+            const ref = this.firestore.doc(
+                `${this.usersCollection}/${encodeURIComponent(uid)}`
+            );
+            const storedResult = await ref.get();
             const stored = firestoreData(storedResult);
-            const ownedClaims = this.ownedProfileClaims(stored.data());
+            const profile = stored.data() ?? {};
+            const ownedClaims = this.ownedProfileClaims(profile);
 
-            const { error: userError, data: user } =
+            const { error: userError, data: authUser } =
                 await this.adminAuth.getUser(uid);
             if (userError && userError.code !== 'auth/admin-user-not-found') {
                 throw userError;
             }
 
+            if (options.deleteAuth && authUser) {
+                const authPhotoPath = profilePhotoPath(
+                    authUser.photoUrl,
+                    this.storage?.bucketName,
+                    this.profilePhotosPath,
+                    uid
+                );
+                // Keep the cleanup reference available if a retry follows Auth deletion.
+                if (!profile.photoURL && authPhotoPath) {
+                    const photoResult = await this.writeProfile(
+                        uid,
+                        { photoURL: authUser.photoUrl },
+                        { timestamps: false }
+                    );
+                    firestoreData(photoResult);
+                    profile.photoURL = authUser.photoUrl;
+                }
+
+                const { error } = await this.adminAuth.deleteUser(uid);
+                if (error) {
+                    throw error;
+                }
+            }
+
+            const user = options.deleteAuth ? null : authUser;
             const usernameResult = await this.removeUsername(
                 uid,
                 user ? this.saveUsernameToClaims : false,
@@ -722,7 +800,7 @@ export class Profiles<
 
             if (!user) {
                 const path = profilePhotoPath(
-                    stored.data()?.photoURL,
+                    profile.photoURL,
                     this.storage?.bucketName,
                     this.profilePhotosPath,
                     uid
@@ -738,16 +816,14 @@ export class Profiles<
                     uid,
                     { displayName: null, photoURL: null },
                     {},
-                    { authUser: user, profile: stored.data() ?? {} }
+                    { authUser: user, profile }
                 );
                 firestoreData(profileResult);
 
                 await this.clearProfileClaims(uid, ownedClaims);
             }
 
-            const result = await this.firestore
-                .doc(`${this.usersCollection}/${encodeURIComponent(uid)}`)
-                .delete();
+            const result = await ref.delete();
             firestoreData(result);
             return { uid };
         });

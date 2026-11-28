@@ -111,6 +111,7 @@ function setup(
             data: { users: [] }
         }),
         _queryUsers: vi.fn().mockResolvedValue({ error: null, data: [] }),
+        _countUsers: vi.fn().mockResolvedValue({ error: null, data: 0 }),
         updateUser: vi.fn().mockResolvedValue({ error: null, data: {} }),
         getUser: vi.fn().mockResolvedValue({
             error: null,
@@ -3213,6 +3214,101 @@ describe('automatic profile timestamps', () => {
 });
 
 describe('Auth-backed profile listings', () => {
+    it.each([0, 1234])(
+        'counts all %s Auth users without fetching records',
+        async (total) => {
+            const { profiles, adminAuth, firestore } = setup();
+            adminAuth._countUsers.mockResolvedValue({
+                error: null,
+                data: total
+            });
+
+            const { error, data } = await profiles.count().get();
+
+            expect(error).toBeNull();
+            expect(data).toEqual({ count: total });
+            expect(adminAuth._countUsers).toHaveBeenCalledExactlyOnceWith(
+                undefined
+            );
+            expect(adminAuth.listUsers).not.toHaveBeenCalled();
+            expect(adminAuth._queryUsers).not.toHaveBeenCalled();
+            expect(firestore.doc).not.toHaveBeenCalled();
+            expect(firestore.collection).not.toHaveBeenCalled();
+        }
+    );
+
+    it.each(['uid', 'email', 'phoneNumber'] as const)(
+        'counts all matching %s users independently of profile pagination',
+        async (field) => {
+            const { profiles, adminAuth, firestore } = setup();
+            const value =
+                field === 'email'
+                    ? 'alice@example.com'
+                    : field === 'phoneNumber'
+                      ? '+15555550100'
+                      : 'alice';
+            adminAuth._countUsers.mockResolvedValue({
+                error: null,
+                data: 1234
+            });
+            const query = profiles
+                .where(field, '==', value)
+                .orderBy('email')
+                .perPage(5)
+                .page(300);
+
+            const { error, data } = await query.count().get();
+            await query.get();
+
+            expect(error).toBeNull();
+            expect(data).toEqual({ count: 1234 });
+            expect(adminAuth._countUsers).toHaveBeenCalledExactlyOnceWith({
+                field,
+                value
+            });
+            expect(adminAuth._queryUsers).toHaveBeenCalledExactlyOnceWith({
+                filter: { field, value },
+                orderBy: { field: 'email', direction: 'asc' },
+                offset: 1495,
+                limit: 5
+            });
+            expect(firestore.doc).not.toHaveBeenCalled();
+            expect(firestore.collection).not.toHaveBeenCalled();
+        }
+    );
+
+    it('counts all users on an unfiltered later page', async () => {
+        const { profiles, adminAuth } = setup();
+        adminAuth._countUsers.mockResolvedValue({ error: null, data: 1234 });
+
+        const { error, data } = await profiles
+            .page(300)
+            .perPage(5)
+            .count()
+            .get();
+
+        expect(error).toBeNull();
+        expect(data).toEqual({ count: 1234 });
+        expect(adminAuth._countUsers).toHaveBeenCalledExactlyOnceWith(
+            undefined
+        );
+    });
+
+    it('returns Identity count failures without fetching users or profiles', async () => {
+        const { profiles, adminAuth, firestore } = setup();
+        const failure = new Error('count failed');
+        adminAuth._countUsers.mockResolvedValue({ error: failure, data: null });
+
+        const { error, data } = await profiles.perPage(5).page(2).count().get();
+
+        expect(error).toBe(failure);
+        expect(data).toBeNull();
+        expect(adminAuth.listUsers).not.toHaveBeenCalled();
+        expect(adminAuth._queryUsers).not.toHaveBeenCalled();
+        expect(firestore.doc).not.toHaveBeenCalled();
+        expect(firestore.collection).not.toHaveBeenCalled();
+    });
+
     it.each(['uid', 'email', 'phoneNumber'] as const)(
         'preserves %s filters, sorting and pagination in either chaining order',
         async (field) => {

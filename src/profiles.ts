@@ -257,6 +257,11 @@ export class Profiles<
         return this.listing().get();
     }
 
+    /** Count all Auth users without reading Firestore. */
+    count() {
+        return this.listing().count();
+    }
+
     private listing() {
         return new ProfilesQuery<ClaimFields>(
             new IdentityQuery<ProfileAuthClaims<ClaimFields>>(this.adminAuth)
@@ -2041,6 +2046,11 @@ export class ProfilesQuery<
 
     page(value: number): ProfilesQuery<ClaimFields> {
         return new ProfilesQuery<ClaimFields>(this.query, this.pageSize, value);
+    }
+
+    /** Count matching Auth users independently of perPage and page. */
+    count() {
+        return this.query.count();
     }
 
     get() {

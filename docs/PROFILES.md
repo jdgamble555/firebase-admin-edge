@@ -297,6 +297,37 @@ console.log(data.users);
 // query still represents page 1; page(2) returned a new ProfilesQuery.
 ```
 
+Use `count().get()` to count all Auth users with one Identity count-only request,
+including accounts without Firestore profiles:
+
+```ts
+const { error, data } = await server.profiles.count().get();
+if (error) {
+    throw error;
+}
+console.log(data.count); // Total Auth users.
+```
+
+On a listing query, `count()` preserves native filters and ignores `perPage` and
+`page`, so the total covers all matches. Sorting does not affect the count. It
+returns `{ error, data: { count } }`, or `{ error, data: null }` on failure, without
+fetching user records or reading Firestore:
+
+<!-- prettier-ignore -->
+```ts
+const query = server
+    .profiles
+    .orderBy('email')
+    .perPage(5)
+    .page(2);
+const { error, data } = await query.count().get();
+if (error) {
+    throw error;
+}
+console.log(data.count); // Total Auth users across every page.
+console.log(Math.ceil(data.count / 5)); // Total pages.
+```
+
 `ProfilesQuery` is exported for use with an existing Identity query:
 
 ```ts
